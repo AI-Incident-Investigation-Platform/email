@@ -2,11 +2,12 @@
         format lint lint-fix typecheck check test test-integration test-all
 
 SRC := src tests
+SHELL := /bin/bash
 BUILD := BUILDX_NO_DEFAULT_ATTESTATIONS=1
 CLUSTER := aiip
 CONTEXT := k3d-$(CLUSTER)
 KUBECTL := kubectl --context $(CONTEXT) -n apps
-IMAGE := aiip-email:$(shell date +%Y%m%d%H%M%S)
+TAG_FILE := .image-tag
 ON_HOST := RABBITMQ__URL=$$(sed -n 's|^url = "\(amqp://[^@]*@\)[^:/]*\(.*\)"|\1localhost\2|p' config.toml) \
            TRACING__OTLP_ENDPOINT=http://localhost:4318
 NEED_FORWARD = @nc -z localhost 5672 2>/dev/null || { echo "инфра закрыта: запусти make -C ../infra forward в соседнем терминале"; exit 1; }
@@ -62,8 +63,12 @@ ps:
 	@$(KUBECTL) get pods -l app=email -o wide
 
 build:
-	$(BUILD) docker build -q --build-arg SERVICE_VERSION=$(lastword $(subst :, ,$(IMAGE))) -t $(IMAGE) . >/dev/null
-	k3d image import $(IMAGE) -c $(CLUSTER)
+	@set -euo pipefail; \
+	TAG=aiip-email:$$(date +%Y%m%d%H%M%S); \
+	$(BUILD) docker build -q --build-arg SERVICE_VERSION=$${TAG##*:} -t $$TAG . >/dev/null; \
+	k3d image import $$TAG -c $(CLUSTER); \
+	echo $$TAG > $(TAG_FILE); \
+	echo "собран $$TAG"
 
 secret:
 	@test -f config.toml || { echo "нужен config.toml: make config"; exit 1; }
@@ -71,8 +76,13 @@ secret:
 		--dry-run=client -o yaml | $(KUBECTL) apply -f - >/dev/null
 
 deploy:
-	kubectl kustomize k8s | sed 's|aiip-email:latest|$(IMAGE)|' | kubectl --context $(CONTEXT) apply -f -
-	@$(KUBECTL) rollout status deploy/email --timeout=150s || { echo "новые поды не стали готовы, откатываю"; $(KUBECTL) rollout undo deploy/email; exit 1; }
+	@test -f $(TAG_FILE) || { echo "нет $(TAG_FILE): сначала make build"; exit 1; }
+	@grep -q "aiip-email:latest" k8s/email.yaml || { echo "в k8s/email.yaml нет aiip-email:latest — замена образа не сработает"; exit 1; }
+	@set -euo pipefail; \
+	IMAGE=$$(cat $(TAG_FILE)); \
+	docker image inspect "$$IMAGE" >/dev/null; \
+	kubectl kustomize k8s | sed "s|aiip-email:latest|$$IMAGE|" | kubectl --context $(CONTEXT) apply -f -; \
+	$(KUBECTL) rollout status deploy/email --timeout=150s || { echo "новые поды не стали готовы, откатываю"; $(KUBECTL) rollout undo deploy/email; exit 1; }
 
 logs:
 	$(KUBECTL) logs -l app=email --prefix --tail=100 -f
