@@ -2,9 +2,32 @@
 port = 8002
 
 [letters]
-prefetch = 8
 max_attempts = 5
 retry_delay_seconds = 10
+# потоки: prefetch кодов выше — коды обгоняют остальные письма
+[letters.urgent]
+routing_key = "send.urgent"
+queue = "email.urgent"
+prefetch = 8
+
+[letters.transactional]
+routing_key = "send.transactional"
+queue = "email.transactional"
+prefetch = 1
+
+[letters.bulk]
+routing_key = "send.bulk"
+queue = "email.bulk"
+prefetch = 1
+
+
+[auth]
+url = "http://auth.apps:8001"
+client_id = "email"
+client_secret = ""
+
+[users]
+url = "http://users.apps:8004"
 
 [resend]
 api_key = "re_change-me"

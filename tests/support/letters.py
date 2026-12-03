@@ -1,5 +1,5 @@
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -9,6 +9,7 @@ import httpx
 from src.core.resend.client import ResendClient
 from src.core.resend.quota import ResendQuota
 from src.core.resend.service import ResendService
+from src.core.users.client import UsersEmailClient
 
 
 def letter_body(**overrides: object) -> dict[str, Any]:
@@ -69,3 +70,17 @@ class FakeResend:
             base_url="https://api.resend.test", transport=httpx.MockTransport(self.handler())
         )
         return ResendService(ResendClient(http), ResendQuota())
+
+
+def unused_recipients() -> UsersEmailClient:
+    """Клиент адресов, чей вызов роняет тест: срочные письма адрес не запрашивают."""
+
+    class NoTokens:
+        async def token(self, audience: str, scopes: Collection[str]) -> str:
+            raise AssertionError("адрес получателя не запрашивался")
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("адрес получателя не запрашивался")
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(refuse))
+    return UsersEmailClient(http, NoTokens())

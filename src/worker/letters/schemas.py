@@ -1,4 +1,5 @@
-from typing import Annotated
+from typing import Annotated, Any
+from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, EmailStr, Field
 
@@ -14,3 +15,11 @@ class LetterTask(BaseModel):
     expires_at: AwareDatetime
     collapse_key: Annotated[str, Field(min_length=1, max_length=320)] | None = None
     created_at: AwareDatetime | None = None
+
+
+class NotificationLetterData(BaseModel):
+    user_id: UUID
+    kind: str
+    title: Annotated[str, Field(min_length=1)]
+    body: str
+    target: dict[str, Any]

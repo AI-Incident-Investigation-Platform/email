@@ -31,17 +31,29 @@ class Rabbitmq(BaseModel):
     reconnect_delay_seconds: float = Field(default=5, gt=0)
 
 
+class Stream(BaseModel):
+    """Поток писем: очередь, routing key и задачи в работе на под."""
+
+    routing_key: str
+    queue: str
+    prefetch: int = Field(default=1, ge=1)
+
+
 class Letters(BaseModel):
     exchange: str = "email"
     retry_exchange: str = "email.retry"
-    dead_exchange: str = "email.dead"
-    transactional_routing_key: str = "send.transactional"
-    transactional_queue: str = "email.transactional"
-    # задачи в работе на под: Resend отвечает за сотни миллисекунд, а квота провайдера невелика
-    prefetch: int = Field(default=8, ge=1)
+    # поток писем: очередь, routing key и задачи в работе на под.
+    # У кодов prefetch больше — брокер всегда готов дать им слот, остальные
+    # потоки при этом текут по одному: так коды обгоняют очередь приглашений.
+    urgent: Stream = Stream(routing_key="send.urgent", queue="email.urgent", prefetch=8)
+    transactional: Stream = Stream(
+        routing_key="send.transactional", queue="email.transactional", prefetch=1
+    )
+    bulk: Stream = Stream(routing_key="send.bulk", queue="email.bulk", prefetch=1)
     max_attempts: int = Field(default=5, ge=1)
     retry_delay_seconds: int = Field(default=10, ge=1)
-    dead_letter_ttl_days: int = Field(default=7, ge=1)
+    # срок жизни массового уведомления: неактуальное письмо не отправляется
+    bulk_expiry_hours: int = Field(default=1, ge=1)
 
 
 class Resend(BaseModel):
@@ -54,6 +66,18 @@ class Resend(BaseModel):
     daily_quota: int = Field(default=100, ge=1)
     monthly_quota: int = Field(default=3000, ge=1)
     usage_refresh_seconds: float = Field(default=60, gt=0)
+
+
+class Auth(BaseModel):
+    url: str = "http://auth.apps:8001"
+    # client_credentials воркера email, выписанные реестром служебных клиентов auth
+    client_id: str = "email"
+    client_secret: str = ""
+
+
+class Users(BaseModel):
+    url: str = "http://users.apps:8004"
+    email_timeout_seconds: float = Field(default=2, gt=0)
 
 
 class Tracing(BaseModel):
@@ -76,6 +100,8 @@ class Config(BaseSettings):
     rabbitmq: Rabbitmq = Rabbitmq()
     letters: Letters = Letters()
     resend: Resend = Resend()
+    auth: Auth = Auth()
+    users: Users = Users()
     tracing: Tracing = Tracing()
     logging: Logging = Logging()
 

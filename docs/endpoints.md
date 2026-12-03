@@ -4,9 +4,14 @@
 
 ## Задача на письмо
 
-Отправитель публикует в exchange `email` (direct, durable) с routing key
-`send.transactional`, `mandatory` и подтверждением брокера. Тело —
-JSON:
+Отправитель публикует в exchange `email` (direct, durable), с `mandatory`
+и подтверждением брокера. Routing key для кодов входа, регистрации и
+смены почты — `send.urgent`; для остальных транзакционных писем —
+`send.transactional`. Тело — JSON задачи ниже.
+
+Задача из outbox другого сервиса приходит конвертом `MessageV1` с командой
+`letter.send`; в `data` — та же `LetterTask`. Воркер принимает и голый
+`LetterTask`, и конверт.
 
 ```json
 {
@@ -44,14 +49,41 @@ JSON:
 | `auth.email_change_new_code` | `auth`, смена почты — на новую почту | `code`, `expires_in` |
 | `auth.email_changed` | `auth`, почта сменена — на старую почту | `new_email` |
 | `projects.invitation` | `projects`, приглашение в проект | `inviter_name`, `project_name`, `role_name`, `accept_url`, `expires_in_days` |
+| `projects.owner_transferred` | `projects`, передача владения проектом — новому владельцу | `previous_owner_name`, `project_name` |
+
+## Уведомления
+
+`notifications` отправляет команду `send.bulk` в exchange `email`. В
+`MessageV1.data` передаются `user_id`, `kind`, `title`, `body`, `target`.
+Воркер получает адрес отдельным HTTP-запросом к `users` со служебным
+scope `users.email.read` и использует шаблон `notifications.project_event`.
+Срок доставки ограничен `letters.bulk_expiry_hours` (по умолчанию час)
+и `expires_at` конверта, если он задан; `message_id` остаётся ключом
+идемпотентности. Временно недоступный адрес повторяется по тем же правилам,
+что и временный отказ провайдера.
 
 ## Очереди
 
 | Очередь | Что в ней |
 |---|---|
-| `email.transactional` | срочные письма; quorum, dead-letter в `email.dead` |
-| `email.transactional.retry` | повтор после временного отказа и ожидание квоты провайдера; живёт `letters.retry_delay_seconds` и возвращается в `email` |
-| `email.transactional.dead` | битые, отклонённые провайдером и исчерпавшие попытки задачи; хранятся `letters.dead_letter_ttl_days` |
+| `email.urgent`, `email.urgent.retry` | коды входа, регистрации и смены почты; quorum, prefetch `letters.urgent.prefetch` |
+| `email.transactional`, `email.transactional.retry` | остальные срочные письма (приглашения, смена владельца); quorum, prefetch `letters.transactional.prefetch` |
+| `email.bulk`, `email.bulk.retry` | уведомления из `notifications`; quorum, prefetch `letters.bulk.prefetch` |
+
+Retry-очередь у каждого потока своя. Dead-letter хранилища нет: `reject`
+удаляет письмо, а исход остаётся в логах и метриках
+(`letter.dead`, `email_letters_total{outcome="dead"}`).
+Каждый поток — свой канал и свой prefetch. Prefetch ограничивает число
+взятых в работу сообщений, но не определяет порядок отправки. Общий
+планировщик выбирает среди ожидающих: коды → транзакционные письма →
+массовые уведомления; внутри одного приоритета — порядок постановки
+на отправку. Уже занятый слот не прерывается.
+
+Повтор публикуется с подтверждением брокера до ack исходной задачи.
+Если публикация повтора не удалась, воркер после паузы возвращает исходную
+задачу в очередь; при потере канала неподтверждённое сообщение возвращает
+сам брокер. Повторная доставка безопасна за счёт неизменного ключа
+идемпотентности. Некорректный `x-attempt` удаляет задачу без отправки.
 
 Топологию объявляет воркер при старте; отправитель объявляет только
 exchange `email`.

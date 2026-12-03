@@ -1,6 +1,7 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from uuid import UUID
 
 from src.worker.letters.enums import LetterTemplate
 
@@ -9,7 +10,7 @@ from src.worker.letters.enums import LetterTemplate
 class Letter:
     message_id: str
     template: LetterTemplate
-    to: str
+    to: str | UUID
     locale: str
     params: Mapping[str, str | int]
     expires_at: datetime

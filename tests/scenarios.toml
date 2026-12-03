@@ -119,6 +119,18 @@ layer = "unit"
 domain = "resend"
 
 [[scenario]]
+id = "LETTERS-CONSUMER-004"
+title = "Письмо, поставленное другим сервисом через outbox, читается из конверта MessageV1"
+layer = "unit"
+domain = "letters"
+
+[[scenario]]
+id = "LETTERS-CONSUMER-005"
+title = "Повтор кода уходит в retry-очередь его потока email.urgent"
+layer = "unit"
+domain = "letters"
+
+[[scenario]]
 id = "LETTERS-FLOW-001"
 title = "Задача из exchange email доходит до провайдера и подтверждается"
 layer = "integration"
@@ -126,6 +138,62 @@ domain = "letters"
 
 [[scenario]]
 id = "LETTERS-FLOW-002"
-title = "Временные отказы провайдера повторяются через retry-очередь, после лимита задача в email.transactional.dead"
+title = "Временные отказы провайдера повторяются через retry-очередь, после лимита задача удаляется"
+layer = "integration"
+domain = "letters"
+[[scenario]]
+id = "LETTERS-FLOW-003"
+title = "Массовое уведомление приходит из RabbitMQ и отправляется на служебно полученный адрес"
+layer = "integration"
+domain = "letters"
+[[scenario]]
+id = "CONFIG-002"
+title = "Настройки повторов из примера конфига принадлежат секции letters"
+layer = "unit"
+domain = "config"
+
+[[scenario]]
+id = "RESEND-QUOTA-005"
+title = "Параллельные отправки ждут сверки расхода и не превышают квоту"
+layer = "unit"
+domain = "resend"
+
+[[scenario]]
+id = "RESEND-PRIORITY-001"
+title = "Ожидающий код отправляется раньше ожидающих приглашений и уведомлений"
+layer = "unit"
+domain = "resend"
+
+[[scenario]]
+id = "LETTERS-CONSUMER-006"
+title = "Некорректный номер попытки удаляет задачу без отправки"
+layer = "unit"
+domain = "letters"
+
+[[scenario]]
+id = "LETTERS-CONSUMER-007"
+title = "Сбой публикации повтора возвращает исходную задачу без подтверждения"
+layer = "unit"
+domain = "letters"
+[[scenario]]
+id = "RESEND-PRIORITY-002"
+title = "Отмена ожидающей отправки не блокирует последующие письма"
+layer = "unit"
+domain = "resend"
+
+[[scenario]]
+id = "RESEND-EXPIRY-001"
+title = "Просроченное перед отправкой письмо не расходует квоту провайдера"
+layer = "unit"
+domain = "resend"
+[[scenario]]
+id = "LETTERS-003"
+title = "Код вытесненный во время ожидания отправки не уходит провайдеру"
+layer = "unit"
+domain = "letters"
+
+[[scenario]]
+id = "LETTERS-FLOW-004"
+title = "Отсутствие retry очереди возвращает исходную задачу без потери письма"
 layer = "integration"
 domain = "letters"

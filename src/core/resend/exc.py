@@ -1,6 +1,11 @@
 from src.core.errors import CoreError, IntegrationTimeoutError, IntegrationUnavailableError
 
 
+class ResendExpiredError(CoreError):
+    code = "resend.expired"
+    message = "Срок письма истёк до отправки провайдеру"
+
+
 class ResendUnavailableError(IntegrationUnavailableError):
     code = "resend.unavailable"
     message = "Почтовый провайдер недоступен"

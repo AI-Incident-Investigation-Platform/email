@@ -13,11 +13,18 @@ from src.api.health.router import router as health_router
 from src.api.metrics.router import router as metrics_router
 from src.config import cfg
 from src.config.exc import ConfigIncompleteError
-from src.core.di import HealthProvider, LettersProvider, RabbitmqProvider, ResendProvider
+from src.core.di import (
+    HealthProvider,
+    LettersProvider,
+    RabbitmqProvider,
+    ResendProvider,
+    UsersProvider,
+)
 from src.core.logging import setup_logging
 from src.core.rabbitmq.connection import RabbitmqConnection
 from src.core.tracing import setup_tracing, shutdown_tracing
 from src.worker.letters.consumer import LettersConsumer
+from src.worker.letters.enums import LetterQueue
 
 log = logging.getLogger(__name__)
 
@@ -25,6 +32,7 @@ container = make_async_container(
     FastapiProvider(),
     RabbitmqProvider(),
     ResendProvider(),
+    UsersProvider(),
     LettersProvider(),
     HealthProvider(),
 )
@@ -40,7 +48,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
         raise ConfigIncompleteError({"missing_settings": missing})
     try:
-        await LettersConsumer(container, await container.get(RabbitmqConnection)).start()
+        connection = await container.get(RabbitmqConnection)
+        await LettersConsumer(container, connection, LetterQueue.URGENT).start()
+        await LettersConsumer(container, connection, LetterQueue.TRANSACTIONAL).start()
+        if cfg.auth.client_secret:
+            await LettersConsumer(container, connection, LetterQueue.BULK).start()
         log.info("Сервис готов принимать задачи", extra={"event": "service.started"})
         yield
     finally:

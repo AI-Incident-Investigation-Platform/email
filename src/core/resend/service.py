@@ -1,5 +1,11 @@
+import asyncio
+import heapq
 import logging
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from http import HTTPStatus
+from itertools import count
 
 import httpx
 from pydantic import ValidationError
@@ -10,6 +16,7 @@ from src.core.resend.client import ResendClient
 from src.core.resend.dto import OutgoingEmail
 from src.core.resend.enums import QuotaPeriod
 from src.core.resend.exc import (
+    ResendExpiredError,
     ResendQuotaExhaustedError,
     ResendRateLimitedError,
     ResendRejectedError,
@@ -26,6 +33,10 @@ class ResendService:
     def __init__(self, client: ResendClient, quota: ResendQuota) -> None:
         self._client = client
         self._quota = quota
+        self._condition = asyncio.Condition()
+        self._waiting: list[tuple[int, int]] = []
+        self._sequence = count()
+        self._sending = False
 
     async def send(self, email: OutgoingEmail) -> str:
         """Отправляет письмо в пределах квот; повтор с тем же idempotency_key Resend не дублирует.
@@ -40,9 +51,43 @@ class ResendService:
             ResendTimeoutError: провайдер не ответил; письмо могло уйти.
             ResendRejectedError: 4xx — повтор не поможет.
         """
+        async with self.delivery_slot(email.priority) as send:
+            return await send(email)
+
+    @asynccontextmanager
+    async def delivery_slot(
+        self, priority: int
+    ) -> AsyncIterator[Callable[[OutgoingEmail], Awaitable[str]]]:
+        """Даёт отправку под блокировкой: вызывающий повторно проверяет актуальность задачи."""
+        ticket = (priority, next(self._sequence))
+        acquired = False
+        async with self._condition:
+            heapq.heappush(self._waiting, ticket)
+            try:
+                await self._condition.wait_for(
+                    lambda: not self._sending and self._waiting[0] == ticket
+                )
+                heapq.heappop(self._waiting)
+                self._sending = True
+                acquired = True
+            finally:
+                if not acquired:
+                    self._waiting.remove(ticket)
+                    heapq.heapify(self._waiting)
+                    self._condition.notify_all()
+        try:
+            yield self._send
+        finally:
+            async with self._condition:
+                self._sending = False
+                self._condition.notify_all()
+
+    async def _send(self, email: OutgoingEmail) -> str:
         await self._refresh_usage()
-        self._quota.reserve()
         await self._quota.wait_turn()
+        if email.expires_at is not None and email.expires_at <= datetime.now(UTC):
+            raise ResendExpiredError
+        self._quota.reserve()
         try:
             response = await self._client.post_email(
                 {
