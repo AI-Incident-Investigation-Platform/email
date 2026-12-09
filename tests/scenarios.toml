@@ -197,3 +197,8 @@ id = "LETTERS-FLOW-004"
 title = "Отсутствие retry очереди возвращает исходную задачу без потери письма"
 layer = "integration"
 domain = "letters"
+[[scenario]]
+id = "ARCH-LAYOUT-001"
+title = "Конфиг находится в core и загружает TOML из корня репозитория"
+layer = "unit"
+domain = "architecture"

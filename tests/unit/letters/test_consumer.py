@@ -11,7 +11,7 @@ from aiip_kit.messaging.message import MessageV1
 from aio_pika.abc import AbstractExchange, AbstractIncomingMessage
 from dishka import Provider, Scope, make_async_container, provide
 
-from src.config import cfg
+from src.core.config import cfg
 from src.core.rabbitmq.connection import RabbitmqConnection
 from src.core.resend.enums import EmailPriority
 from src.worker.exc.letters import LetterExpiredError, LetterSupersededError

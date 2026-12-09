@@ -56,7 +56,7 @@
 ```
 src/
 ├── main.py              сборка: DI, lifespan (конфиг → соединение → consumer), служебные роуты
-├── config/              Config, доступ через `from src.config import cfg`
+├── core/config/         Config, доступ через `from src.core.config import cfg`
 ├── api/
 │   ├── health/          /health и /ready
 │   ├── metrics/         /metrics

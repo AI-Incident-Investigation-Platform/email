@@ -3,7 +3,7 @@ import time
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 
-from src.config import cfg
+from src.core.config import cfg
 from src.core.resend.enums import QuotaPeriod
 from src.core.resend.exc import ResendQuotaExhaustedError
 from src.core.resend.metrics import QUOTA_LIMIT, QUOTA_USED

@@ -12,7 +12,7 @@ from aiip_kit.service_auth.provider import AuthServiceTokenProvider
 from aio_pika.abc import AbstractChannel
 from dishka import Provider, Scope, make_async_container, provide
 
-from src.config import cfg
+from src.core.config import cfg
 from src.core.di import RabbitmqProvider
 from src.core.rabbitmq.connection import RabbitmqConnection
 from src.core.users.client import UsersEmailClient

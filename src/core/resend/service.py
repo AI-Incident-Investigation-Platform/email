@@ -10,7 +10,7 @@ from itertools import count
 import httpx
 from pydantic import ValidationError
 
-from src.config import cfg
+from src.core.config import cfg
 from src.core.errors import ErrorReport
 from src.core.resend.client import ResendClient
 from src.core.resend.dto import OutgoingEmail

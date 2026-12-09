@@ -4,7 +4,7 @@ import sys
 import traceback
 from datetime import UTC, datetime
 
-from src.config import cfg
+from src.core.config import cfg
 from src.core.context import get_span_id, get_trace_id, log_context
 
 

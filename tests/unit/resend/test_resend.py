@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 
-from src.config import cfg
+from src.core.config import cfg
 from src.core.resend.client import ResendClient
 from src.core.resend.dto import OutgoingEmail
 from src.core.resend.enums import EmailPriority

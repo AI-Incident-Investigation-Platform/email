@@ -5,7 +5,7 @@ import aio_pika
 from aio_pika.abc import AbstractRobustConnection
 from aio_pika.exceptions import AMQPError
 
-from src.config import cfg
+from src.core.config import cfg
 
 log = logging.getLogger(__name__)
 

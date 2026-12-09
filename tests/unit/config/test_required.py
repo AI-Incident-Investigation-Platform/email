@@ -4,9 +4,9 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI
 
-from src.config import cfg
-from src.config.config import Letters
-from src.config.exc import ConfigIncompleteError
+from src.core.config import cfg
+from src.core.config.config import Letters
+from src.core.config.exc import ConfigIncompleteError
 from src.main import lifespan
 
 

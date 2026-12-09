@@ -4,7 +4,7 @@ import httpx
 from aiip_kit.service_auth.provider import AuthServiceTokenProvider
 from dishka import Provider, Scope, provide
 
-from src.config import cfg
+from src.core.config import cfg
 from src.core.users.client import UsersEmailClient
 
 

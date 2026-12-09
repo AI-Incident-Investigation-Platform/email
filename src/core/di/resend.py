@@ -3,7 +3,7 @@ from collections.abc import AsyncIterator
 import httpx
 from dishka import Provider, Scope, provide
 
-from src.config import cfg
+from src.core.config import cfg
 from src.core.resend.client import ResendClient
 from src.core.resend.quota import ResendQuota
 from src.core.resend.service import ResendService

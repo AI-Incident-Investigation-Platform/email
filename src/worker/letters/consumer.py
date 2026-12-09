@@ -9,7 +9,7 @@ from aio_pika.abc import AbstractChannel, AbstractExchange, AbstractIncomingMess
 from dishka import AsyncContainer
 from opentelemetry import context, propagate, trace
 
-from src.config import cfg
+from src.core.config import cfg
 from src.core.errors import (
     AppError,
     ErrorReport,

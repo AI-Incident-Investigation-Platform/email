@@ -9,7 +9,7 @@ from pydantic_settings import (
     TomlConfigSettingsSource,
 )
 
-BASE_DIR = Path(__file__).parent.parent.parent
+BASE_DIR = Path(__file__).parent.parent.parent.parent
 TOML_SETTINGS_PATH = BASE_DIR / "config.toml"
 
 PATHS_SOURCES: list[tuple[Path, type[PydanticBaseSettingsSource]]] = [

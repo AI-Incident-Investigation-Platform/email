@@ -7,7 +7,7 @@ from opentelemetry.sdk.resources import SERVICE_NAME, SERVICE_VERSION, Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
-from src.config import cfg
+from src.core.config import cfg
 
 
 def setup_tracing(app: FastAPI) -> None:
