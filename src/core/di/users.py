@@ -16,7 +16,7 @@ class UsersProvider(Provider):
         async with httpx.AsyncClient(
             base_url=cfg.users.url,
             timeout=cfg.users.email_timeout_seconds,
-            limits=httpx.Limits(keepalive_expiry=30),
+            limits=httpx.Limits(keepalive_expiry=cfg.users.http_keepalive_seconds),
         ) as http:
             tokens = AuthServiceTokenProvider(
                 http, cfg.auth.url, cfg.auth.client_id, cfg.auth.client_secret

@@ -78,6 +78,7 @@ class Auth(BaseModel):
 class Users(BaseModel):
     url: str = "http://users.apps:8004"
     email_timeout_seconds: float = Field(default=2, gt=0)
+    http_keepalive_seconds: float = Field(default=30, gt=0)
 
 
 class Tracing(BaseModel):

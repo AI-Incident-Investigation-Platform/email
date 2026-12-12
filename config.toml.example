@@ -27,6 +27,7 @@ client_id = "email"
 client_secret = ""
 
 [users]
+http_keepalive_seconds = 30
 url = "http://users.apps:8004"
 
 [resend]
