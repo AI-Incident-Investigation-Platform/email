@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
+from unittest.mock import patch
 
 import pytest
 from aiip_kit.messaging.message import MessageV1
@@ -280,3 +281,34 @@ async def test_code_superseded_while_waiting_does_not_reach_provider() -> None:
     assert isinstance(results[0], LetterSupersededError)
     assert results[1] == "re_1"
     assert [request.headers["idempotency-key"] for request in resend.requests] == ["new"]
+
+
+@pytest.mark.case(id="LETTERS-004")
+def test_replaced_deadline_does_not_remove_newer_code() -> None:
+    latest = LatestLetters()
+    now = datetime.now(UTC)
+    old = Letter(
+        message_id="old",
+        template=LetterTemplate.AUTH_LOGIN_CODE,
+        to="user@example.com",
+        locale="ru",
+        params={},
+        expires_at=now + timedelta(minutes=1),
+        created_at=now,
+        collapse_key="login:user",
+    )
+    new = replace(
+        old,
+        message_id="new",
+        created_at=now + timedelta(seconds=1),
+        expires_at=now + timedelta(minutes=2),
+    )
+    delayed = replace(old, message_id="delayed", expires_at=now + timedelta(minutes=3))
+    with patch("src.worker.letters.latest.datetime") as clock:
+        clock.now.return_value = now + timedelta(seconds=2)
+        assert not latest.is_superseded(old)
+        assert not latest.is_superseded(new)
+        clock.now.return_value = old.expires_at
+        assert latest.is_superseded(delayed)
+        clock.now.return_value = new.expires_at
+        assert not latest.is_superseded(delayed)

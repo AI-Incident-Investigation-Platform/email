@@ -16,6 +16,12 @@ def test_login_code_letter_is_rendered_from_template() -> None:
     assert "5 мин" in letter.text
     assert "&lt;b&gt;04&lt;/b&gt;" in letter.html
     assert "<b>04</b>" not in letter.html
+    another = LetterRenderer.render(
+        LetterTemplate.AUTH_LOGIN_CODE, "ru", {"code": "987654", "expires_in": 60}
+    )
+    assert another.subject == "Код входа в AIIP: 987654"
+    assert "987654" in another.html and "&lt;b&gt;" not in another.html
+    assert "1 мин" in another.text
 
 
 @pytest.mark.case(id="LETTERS-RENDER-002")

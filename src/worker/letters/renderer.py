@@ -1,6 +1,7 @@
 import html
 import math
 from collections.abc import Mapping
+from functools import lru_cache
 from pathlib import Path
 from string import Template
 
@@ -20,18 +21,16 @@ class LetterRenderer:
     def render(
         template: LetterTemplate, locale: str, params: Mapping[str, str | int]
     ) -> RenderedLetter:
-        directory = Path(__file__).parent / "templates" / template.value / locale
-        if not directory.is_dir():
-            raise TemplateNotFoundError({"template": template.value, "locale": locale})
+        subject, text, markup = LetterRenderer._templates(template, locale)
         values = {key: str(value) for key, value in params.items()}
         if isinstance(expires_in := params.get("expires_in"), int):
             values["expires_in_minutes"] = str(math.ceil(expires_in / 60))
         escaped = {key: html.escape(value) for key, value in values.items()}
         try:
             return RenderedLetter(
-                subject=LetterRenderer._fill(directory / "subject.txt", values).strip(),
-                text=LetterRenderer._fill(directory / "body.txt", values),
-                html=LetterRenderer._fill(directory / "body.html", escaped),
+                subject=subject.substitute(values).strip(),
+                text=text.substitute(values),
+                html=markup.substitute(escaped),
             )
         except (KeyError, ValueError) as exc:
             raise TemplateParamsError(
@@ -39,5 +38,13 @@ class LetterRenderer:
             ) from exc
 
     @staticmethod
-    def _fill(path: Path, values: Mapping[str, str]) -> str:
-        return Template(path.read_text(encoding="utf-8")).substitute(values)
+    @lru_cache(maxsize=len(LetterTemplate))
+    def _templates(template: LetterTemplate, locale: str) -> tuple[Template, Template, Template]:
+        directory = Path(__file__).parent / "templates" / template.value / locale
+        if not directory.is_dir():
+            raise TemplateNotFoundError({"template": template.value, "locale": locale})
+        return (
+            Template((directory / "subject.txt").read_text(encoding="utf-8")),
+            Template((directory / "body.txt").read_text(encoding="utf-8")),
+            Template((directory / "body.html").read_text(encoding="utf-8")),
+        )

@@ -193,6 +193,12 @@ layer = "unit"
 domain = "letters"
 
 [[scenario]]
+id = "LETTERS-004"
+title = "Истечение старого кода не отменяет вытеснение до срока нового кода"
+layer = "unit"
+domain = "letters"
+
+[[scenario]]
 id = "LETTERS-FLOW-004"
 title = "Отсутствие retry очереди возвращает исходную задачу без потери письма"
 layer = "integration"
