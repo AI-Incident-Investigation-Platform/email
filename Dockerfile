@@ -18,6 +18,7 @@ FROM python:3.14.8-slim
 
 RUN useradd --create-home --shell /bin/bash app
 WORKDIR /app
+COPY pyproject.toml ./
 
 COPY --from=builder --chown=app:app /app/.venv /app/.venv
 COPY --from=builder --chown=app:app /app/src /app/src
@@ -27,8 +28,5 @@ USER app
 ENV PATH="/app/.venv/bin:$PATH" \
     MALLOC_ARENA_MAX=2 \
     MALLOC_MMAP_THRESHOLD_=131072
-
-ARG SERVICE_VERSION=dev
-ENV SERVICE__VERSION=$SERVICE_VERSION
 
 CMD ["python", "-m", "src"]

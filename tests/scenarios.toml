@@ -208,3 +208,9 @@ id = "ARCH-LAYOUT-001"
 title = "Конфиг находится в core и загружает TOML из корня репозитория"
 layer = "unit"
 domain = "architecture"
+
+[[scenario]]
+id = "RELEASE-001"
+title = "Версия сервиса и OpenAPI совпадает с версией проекта в pyproject.toml"
+layer = "unit"
+domain = "architecture"
