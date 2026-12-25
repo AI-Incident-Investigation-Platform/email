@@ -74,3 +74,8 @@ make test-all
 `make -C ../infra service name=email`. Переменные окружения перекрывают его
 (вложенность через `__`). В кластере он лежит в Secret `email` и
 монтируется файлом. Ключ Resend — `resend.api_key`, в git не попадает.
+
+## Версия сервиса
+
+Версия сервиса берётся из `[project].version` в `pyproject.toml` при запуске.
+Тег релиза — `v` и эта версия.
