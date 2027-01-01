@@ -77,7 +77,7 @@ secret:
 
 deploy:
 	@test -f $(TAG_FILE) || { echo "нет $(TAG_FILE): сначала make build"; exit 1; }
-	@grep -q "aiip-email:latest" k8s/email.yaml || { echo "в k8s/email.yaml нет aiip-email:latest — замена образа не сработает"; exit 1; }
+	@grep -q "aiip-email:latest" k8s/deployment.yaml || { echo "в k8s/deployment.yaml нет aiip-email:latest — замена образа не сработает"; exit 1; }
 	@set -euo pipefail; \
 	IMAGE=$$(cat $(TAG_FILE)); \
 	docker image inspect "$$IMAGE" >/dev/null; \

@@ -1,7 +1,9 @@
 import asyncio
 import logging
 import time
+from collections.abc import Coroutine
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import aio_pika
 from aiip_kit.messaging.message import MessageV1
@@ -74,7 +76,7 @@ class LettersConsumer:
             if not 1 <= attempt <= cfg.letters.max_attempts:
                 raise ValueError
         except ValueError:
-            await message.reject(requeue=False)
+            await self._settle(message.reject(requeue=False))
             self._record(
                 LetterOutcome.DEAD,
                 0,
@@ -97,8 +99,8 @@ class LettersConsumer:
     ) -> None:
         try:
             letter = self._parse(message.body)
-        except ValueError:
-            await message.reject(requeue=False)
+        except ValueError, OverflowError:
+            await self._settle(message.reject(requeue=False))
             self._record(
                 LetterOutcome.DEAD,
                 attempt,
@@ -112,29 +114,32 @@ class LettersConsumer:
             async with self._container() as request:
                 service = await request.get(LettersService)
                 provider_id = await service.deliver(letter)
+        except asyncio.CancelledError:
+            await self._requeue(message)
+            raise
         except LetterExpiredError as exc:
-            await message.ack()
+            await self._settle(message.ack())
             self._record(LetterOutcome.EXPIRED, attempt, letter.message_id, letter, exc)
         except LetterSupersededError as exc:
-            await message.ack()
+            await self._settle(message.ack())
             self._record(LetterOutcome.SUPERSEDED, attempt, letter.message_id, letter, exc)
         except LetterDeferredError as exc:
             if await self._retry(message, letter, attempt):
-                await message.ack()
+                await self._settle(message.ack())
                 self._record(LetterOutcome.DEFERRED, attempt, letter.message_id, letter, exc)
         except (IntegrationUnavailableError, IntegrationTimeoutError) as exc:
             if attempt < cfg.letters.max_attempts:
                 if await self._retry(message, letter, attempt + 1):
-                    await message.ack()
+                    await self._settle(message.ack())
                     self._record(LetterOutcome.RETRIED, attempt, letter.message_id, letter, exc)
             else:
-                await message.reject(requeue=False)
+                await self._settle(message.reject(requeue=False))
                 self._record(LetterOutcome.DEAD, attempt, letter.message_id, letter, exc)
         except Exception as exc:
-            await message.reject(requeue=False)
+            await self._settle(message.reject(requeue=False))
             self._record(LetterOutcome.DEAD, attempt, letter.message_id, letter, exc)
         else:
-            await message.ack()
+            await self._settle(message.ack())
             LETTERS.labels(letter.template.value, LetterOutcome.SENT.value).inc()
             log.info(
                 "Письмо отправлено",
@@ -155,8 +160,15 @@ class LettersConsumer:
     def _parse(self, body: bytes) -> Letter:
         if self._kind is LetterQueue.BULK:
             message = MessageV1.model_validate_json(body)
-            if message.type != "send.bulk" or message.producer != "notifications":
+            if (
+                message.kind != "command"
+                or message.type != "send.bulk"
+                or message.producer != "notifications"
+            ):
                 raise ValueError("Неизвестный тип или отправитель массового письма")
+            # Значения по умолчанию в kit при повторном разборе сменят ключ и продлят срок.
+            if not {"message_id", "occurred_at"} <= message.model_fields_set:
+                raise ValueError("Не задан идентификатор или время массового письма")
             data = NotificationLetterData.model_validate(message.data)
             max_expiry = message.occurred_at + timedelta(hours=cfg.letters.bulk_expiry_hours)
             return Letter(
@@ -188,11 +200,23 @@ class LettersConsumer:
     def _task_from_message(body: bytes) -> LetterTask:
         """Письмо из outbox другого сервиса: конверт MessageV1 с LetterTask в data."""
         message = MessageV1.model_validate_json(body)
-        if message.type != "letter.send":
+        if message.kind != "command" or message.type != "letter.send":
             raise ValueError("Неизвестный тип письма в конверте MessageV1")
         return LetterTask.model_validate(message.data)
 
     async def _retry(self, message: AbstractIncomingMessage, letter: Letter, attempt: int) -> bool:
+        try:
+            confirmed = await self._publish_retry(message, letter, attempt)
+        except asyncio.CancelledError:
+            await self._requeue(message)
+            raise
+        if not confirmed:
+            await self._requeue(message)
+        return confirmed
+
+    async def _publish_retry(
+        self, message: AbstractIncomingMessage, letter: Letter, attempt: int
+    ) -> bool:
         if self._retry_exchange is None:
             raise RuntimeError("consumer is not started")
         remaining = (letter.expires_at - datetime.now(UTC)).total_seconds()
@@ -207,9 +231,14 @@ class LettersConsumer:
                     headers={**(message.headers or {}), ATTEMPT_HEADER: attempt},
                 ),
                 routing_key=self._routing_key,
+                mandatory=True,
                 timeout=cfg.rabbitmq.connect_timeout_seconds,
             )
-        except (aio_pika.exceptions.AMQPError, OSError, TimeoutError) as exc:
+        except (
+            aio_pika.exceptions.AMQPError,
+            aio_pika.exceptions.ChannelInvalidStateError,
+            OSError,
+        ) as exc:
             log.warning(
                 "Не удалось поставить письмо на повтор, исходная задача возвращается в очередь",
                 extra={
@@ -220,15 +249,49 @@ class LettersConsumer:
             )
             # Пауза до requeue не даёт исправному каналу крутить задачу без задержки.
             await asyncio.sleep(cfg.letters.retry_delay_seconds)
-            if not message.processed:
-                try:
-                    await message.reject(requeue=True)
-                except aio_pika.exceptions.AMQPError, OSError, RuntimeError:
-                    # При потере канала RabbitMQ сам вернёт неподтверждённое сообщение.
-                    connection = await self._connection.connect()
-                    await connection.reconnect()
             return False
         return True
+
+    @staticmethod
+    async def _settle(action: Coroutine[Any, Any, None]) -> None:
+        # aio-pika ставит processed только после drain: кадр уже мог уйти в сокет.
+        decision = asyncio.create_task(action)
+        try:
+            await asyncio.shield(decision)
+        except asyncio.CancelledError:
+            try:
+                await decision
+            except (
+                aio_pika.exceptions.AMQPError,
+                aio_pika.exceptions.ChannelInvalidStateError,
+                OSError,
+            ):
+                log.warning(
+                    "Канал потерян при завершении доставки", extra={"event": "letter.settle_failed"}
+                )
+            raise
+
+    async def _requeue(self, message: AbstractIncomingMessage) -> None:
+        if message.processed:
+            return
+        try:
+            await self._settle(message.reject(requeue=True))
+        except aio_pika.exceptions.ChannelInvalidStateError:
+            # За закрытый канал отвечает брокер. Общая связь уже могла восстановиться.
+            return
+        except (aio_pika.exceptions.AMQPError, OSError) as exc:
+            log.warning(
+                "Не удалось вернуть задачу в очередь",
+                extra={
+                    "event": "letter.requeue_failed",
+                    "error": ErrorReport.from_exception(exc).to_log(),
+                },
+            )
+            # У доставки свой физический канал. Закрываем только его, чтобы освободить prefetch.
+            try:
+                await message.channel.close(exc)
+            except aio_pika.exceptions.ChannelInvalidStateError:
+                return
 
     @staticmethod
     def _record(
