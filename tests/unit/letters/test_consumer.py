@@ -1,27 +1,36 @@
 import asyncio
 import json
 import logging
+import multiprocessing
 from collections.abc import AsyncIterator
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from unittest.mock import patch
+from uuid import uuid4
 
+import httpx
 import pytest
 from aiip_kit.messaging.message import MessageV1
+from aiip_kit.service_auth.provider import AuthServiceTokenProvider
 from aio_pika.abc import AbstractExchange, AbstractIncomingMessage
 from dishka import Provider, Scope, make_async_container, provide
 
 from src.core.config import cfg
 from src.core.rabbitmq.connection import RabbitmqConnection
+from src.core.resend.client import ResendClient
 from src.core.resend.enums import EmailPriority
+from src.core.resend.quota import ResendQuota
+from src.core.resend.service import ResendService
+from src.core.users.client import UsersEmailClient
 from src.worker.exc.letters import LetterExpiredError, LetterSupersededError
 from src.worker.letters.consumer import ATTEMPT_HEADER, LettersConsumer
 from src.worker.letters.dto import Letter
 from src.worker.letters.enums import LetterQueue, LetterTemplate
 from src.worker.letters.latest import LatestLetters
 from src.worker.letters.service import LettersService
-from tests.support.letters import FakeResend, letter_body, unused_recipients
+from tests.support.letters import FakeResend, letter_body, unused_recipients, usage_body
 
 
 @dataclass
@@ -54,8 +63,9 @@ class StubExchange:
     failure: bool = False
 
     async def publish(
-        self, message: Any, routing_key: str, *, timeout: float | None = None
+        self, message: Any, routing_key: str, *, mandatory: bool, timeout: float | None = None
     ) -> None:
+        assert mandatory
         if self.failure:
             raise TimeoutError
         self.published.append((message, routing_key))
@@ -66,14 +76,20 @@ async def consumer_for() -> AsyncIterator[Any]:
     containers = []
 
     def build(
-        resend: FakeResend, kind: LetterQueue = LetterQueue.TRANSACTIONAL
+        resend: FakeResend,
+        kind: LetterQueue = LetterQueue.TRANSACTIONAL,
+        recipients: UsersEmailClient | None = None,
+        provider: ResendService | None = None,
     ) -> tuple[LettersConsumer, StubExchange]:
+        delivery = provider or resend.service()
+        lookup = recipients or unused_recipients()
+
         class TestProvider(Provider):
             latest = provide(LatestLetters, scope=Scope.APP)
 
             @provide(scope=Scope.REQUEST)
             def get_letters(self, latest: LatestLetters) -> LettersService:
-                return LettersService(resend.service(), latest, unused_recipients())
+                return LettersService(delivery, latest, lookup)
 
         container = make_async_container(TestProvider())
         containers.append(container)
@@ -274,9 +290,8 @@ async def test_code_superseded_while_waiting_does_not_reach_provider() -> None:
     )
     new = replace(old, message_id="new", created_at=now + timedelta(seconds=1))
     async with provider.delivery_slot(EmailPriority.TRANSACTIONAL):
-        old_task = asyncio.create_task(service.deliver(old))
-        new_task = asyncio.create_task(service.deliver(new))
-        await asyncio.sleep(0)
+        old_task = asyncio.create_task(service.deliver(old), eager_start=True)
+        new_task = asyncio.create_task(service.deliver(new), eager_start=True)
     results = await asyncio.gather(old_task, new_task, return_exceptions=True)
     assert isinstance(results[0], LetterSupersededError)
     assert results[1] == "re_1"
@@ -312,3 +327,269 @@ def test_replaced_deadline_does_not_remove_newer_code() -> None:
         assert latest.is_superseded(delayed)
         clock.now.return_value = new.expires_at
         assert not latest.is_superseded(delayed)
+
+
+@pytest.mark.case(id="LETTERS-005")
+@pytest.mark.parametrize(
+    ("pause", "count"), [("/usage", 1), ("/usage", 2), ("/usage", 8), ("/emails", 2)]
+)
+async def test_supersession_at_dispatch(
+    consumer_for: Any, pause: str, count: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    entered, release = asyncio.Event(), asyncio.Event()
+    paths: list[str] = []
+    sent: list[str] = []
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        if request.url.path == pause:
+            entered.set()
+            await release.wait()
+        if request.url.path == "/usage":
+            return httpx.Response(200, json=usage_body())
+        sent.append(request.headers["idempotency-key"])
+        return httpx.Response(200, json={"id": "accepted"})
+
+    now = datetime.now(UTC)
+    messages = [
+        StubMessage(
+            json.dumps(
+                letter_body(
+                    message_id=str(i),
+                    collapse_key="login",
+                    created_at=(now + timedelta(seconds=i)).isoformat(),
+                )
+            ).encode()
+        )
+        for i in range(count)
+    ]
+    async with httpx.AsyncClient(
+        base_url="http://sink.test", transport=httpx.MockTransport(respond)
+    ) as http:
+        provider = ResendService(ResendClient(http), ResendQuota())
+        consumer, retry = consumer_for(FakeResend(), LetterQueue.URGENT, provider=provider)
+        async with asyncio.timeout(3), asyncio.TaskGroup() as group:
+            group.create_task(handle(consumer, messages[0]))
+            await entered.wait()
+            for message in messages[1:]:
+                group.create_task(handle(consumer, message), eager_start=True)
+            release.set()
+    assert sent == ([str(count - 1)] if pause == "/usage" else ["0", "1"])
+    assert paths.count("/usage") == 1
+    assert all(m.acked and not m.rejected for m in messages) and not retry.published
+    events = [getattr(r, "event", None) for r in caplog.records]
+    assert events.count("letter.sent") == len(sent)
+    assert events.count("letter.superseded") == count - len(sent)
+
+
+def bulk_command() -> MessageV1:
+    return MessageV1.command(
+        "send.bulk",
+        "notifications",
+        {
+            "user_id": str(uuid4()),
+            "kind": "incident.created",
+            "title": "Notice",
+            "body": "Test",
+            "target": {},
+        },
+    )
+
+
+@pytest.mark.case(id="LETTERS-006")
+@pytest.mark.parametrize(
+    ("status", "content"),
+    [(404, b""), (403, b""), (503, b""), (200, b"{"), (200, b"{}"), (200, b"\xff")],
+)
+async def test_lookup_retries(
+    consumer_for: Any, status: int, content: bytes, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    command = bulk_command()
+    calls: list[str] = []
+    resend = FakeResend()
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        if request.url.host == "auth.test":
+            return httpx.Response(200, json={"access_token": "test", "expires_in": 300})
+        if len(calls) <= 3:
+            return httpx.Response(status, content=content)
+        return httpx.Response(200, json={"email": "current@example.com"})
+
+    async with httpx.AsyncClient(
+        base_url="http://users.test", transport=httpx.MockTransport(respond)
+    ) as http:
+        tokens = AuthServiceTokenProvider(http, "http://auth.test", "email", "test")
+        consumer, retry = consumer_for(resend, LetterQueue.BULK, UsersEmailClient(http, tokens))
+        original = StubMessage(command.model_dump_json().encode())
+        await handle(consumer, original)
+        assert original.acked and not original.rejected
+        [(copy, key)] = retry.published
+        assert key == cfg.letters.bulk.routing_key and copy.headers[ATTEMPT_HEADER] == 2
+        assert copy.body == original.body
+        last = StubMessage(original.body, {ATTEMPT_HEADER: cfg.letters.max_attempts})
+        await handle(consumer, last)
+        assert last.rejected and not last.acked and len(retry.published) == 1
+        assert not resend.requests and not resend.usage_requests
+        assert not any(getattr(r, "event", None) == "letter.sent" for r in caplog.records)
+        recovered = StubMessage(copy.body, copy.headers)
+        await handle(consumer, recovered)
+        assert recovered.acked and not recovered.rejected and len(retry.published) == 1
+        assert (
+            calls
+            == ["/internal/v1/oauth/token"]
+            + [f"/internal/v1/users/{command.data['user_id']}/email"] * 3
+        )
+        assert [r.headers["idempotency-key"] for r in resend.requests] == [str(command.message_id)]
+        assert resend.payloads()[0]["to"] == ["current@example.com"]
+
+
+@pytest.mark.case(id="LETTERS-007")
+@pytest.mark.parametrize(
+    "field",
+    ["producer", "kind", "message_id", "occurred_at", "expired", "overflow", "transactional_event"],
+)
+async def test_invalid_commands(
+    consumer_for: Any, field: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    resend = FakeResend()
+    kind = LetterQueue.BULK
+    data = bulk_command().model_dump(mode="json")
+    if field == "producer":
+        data[field] = "other"
+    elif field == "kind":
+        data[field] = "event"
+    elif field == "expired":
+        data["occurred_at"] = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+    elif field == "overflow":
+        data["occurred_at"] = datetime.max.replace(tzinfo=UTC).isoformat()
+    elif field == "transactional_event":
+        kind = LetterQueue.TRANSACTIONAL
+        data = MessageV1.event("letter.send", "projects", letter_body()).model_dump(mode="json")
+    else:
+        del data[field]
+    consumer, retry = consumer_for(resend, kind)
+    message = StubMessage(json.dumps(data).encode())
+    await handle(consumer, message)
+    assert message.acked == (field == "expired") and message.rejected != message.acked
+    assert not retry.published and not resend.requests
+    expected = "letter.expired" if message.acked else "letter.malformed"
+    assert any(getattr(r, "event", None) == expected for r in caplog.records)
+
+
+@pytest.mark.case(id="LETTERS-008")
+@pytest.mark.parametrize(("status", "identifier"), [(302, "redirect"), (200, " "), (200, None)])
+async def test_provider_confirmation(
+    consumer_for: Any, status: int, identifier: str | None, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/usage":
+            return httpx.Response(200, json=usage_body())
+        return httpx.Response(status, json={"id": identifier})
+
+    async with httpx.AsyncClient(
+        base_url="http://sink.test", transport=httpx.MockTransport(respond)
+    ) as http:
+        provider = ResendService(ResendClient(http), ResendQuota())
+        consumer, retry = consumer_for(FakeResend(), provider=provider)
+        message = StubMessage(json.dumps(letter_body()).encode())
+        await handle(consumer, message)
+        assert message.acked and not message.rejected and len(retry.published) == 1
+        assert not any(getattr(r, "event", None) == "letter.sent" for r in caplog.records)
+
+
+@pytest.mark.case(id="LETTERS-009")
+async def test_cancel_before_confirm(consumer_for: Any) -> None:
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    class PendingExchange(StubExchange):
+        async def publish(
+            self, message: Any, routing_key: str, *, mandatory: bool, timeout: float | None = None
+        ) -> None:
+            assert mandatory
+            entered.set()
+            await release.wait()
+
+    resend = FakeResend(statuses=[503, 200])
+    consumer, _ = consumer_for(resend)
+    consumer._retry_exchange = cast(AbstractExchange, PendingExchange())
+    original = StubMessage(json.dumps(letter_body()).encode())
+    async with asyncio.timeout(3):
+        task = asyncio.create_task(handle(consumer, original))
+        await entered.wait()
+        assert not original.processed
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert original.requeued and not original.acked and not original.rejected
+        assert len(resend.requests) == 1
+
+
+@pytest.mark.case(id="LETTERS-011")
+@pytest.mark.parametrize("status", [200, 422, 503])
+async def test_cancel_during_decision(consumer_for: Any, status: int) -> None:
+    entered, release = asyncio.Event(), asyncio.Event()
+    decisions: list[str] = []
+
+    class DrainingMessage(StubMessage):
+        async def ack(self) -> None:
+            decisions.append("ack")
+            entered.set()
+            await release.wait()
+            await super().ack()
+
+        async def reject(self, requeue: bool = False) -> None:
+            decisions.append("requeue" if requeue else "reject")
+            entered.set()
+            await release.wait()
+            await super().reject(requeue)
+
+    consumer, retry = consumer_for(FakeResend(statuses=[status]))
+    message = DrainingMessage(json.dumps(letter_body()).encode())
+    async with asyncio.timeout(3):
+        task = asyncio.create_task(handle(consumer, message))
+        await entered.wait()
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert decisions == (["reject"] if status == 422 else ["ack"])
+    assert message.processed and not message.requeued
+    assert len(retry.published) == int(status == 503)
+
+
+def check_local_history(letters: list[Letter]) -> list[bool]:
+    latest = LatestLetters()
+    return [latest.is_superseded(letter) for letter in letters]
+
+
+@pytest.mark.case(id="LETTERS-010")
+def test_process_local_history() -> None:
+    now = datetime.now(UTC)
+    old = Letter(
+        message_id="old",
+        template=LetterTemplate.AUTH_LOGIN_CODE,
+        to="user@example.com",
+        locale="ru",
+        params={},
+        expires_at=now + timedelta(minutes=5),
+        created_at=now,
+        collapse_key="login",
+    )
+    new = replace(old, message_id="new", created_at=now + timedelta(seconds=1))
+    latest = LatestLetters()
+    assert not latest.is_superseded(new)
+    with ProcessPoolExecutor(
+        max_workers=1, mp_context=multiprocessing.get_context("spawn")
+    ) as worker:
+        assert worker.submit(check_local_history, [old, new, old]).result(timeout=10) == [
+            False,
+            False,
+            True,
+        ]
+    assert latest.is_superseded(old)
+    assert not LatestLetters().is_superseded(old)

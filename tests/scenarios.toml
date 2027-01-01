@@ -214,3 +214,75 @@ id = "RELEASE-001"
 title = "Версия сервиса и OpenAPI совпадает с версией проекта в pyproject.toml"
 layer = "unit"
 domain = "architecture"
+
+[[scenario]]
+id = "LETTERS-005"
+title = "До начала POST новый код вытесняет старый, начатый POST завершается"
+layer = "unit"
+domain = "letters"
+
+[[scenario]]
+id = "LETTERS-006"
+title = "Отказ users повторяется до лимита, после восстановления адрес берётся заново"
+layer = "unit"
+domain = "letters"
+
+[[scenario]]
+id = "LETTERS-007"
+title = "Воркер отбрасывает неверные команды и просроченные уведомления до отправки"
+layer = "unit"
+domain = "letters"
+
+[[scenario]]
+id = "LETTERS-008"
+title = "Редирект и пустой идентификатор провайдера не подтверждают отправку"
+layer = "unit"
+domain = "letters"
+
+[[scenario]]
+id = "LETTERS-009"
+title = "Отмена до подтверждения повтора возвращает оригинал без ACK"
+layer = "unit"
+domain = "letters"
+
+[[scenario]]
+id = "LETTERS-FLOW-005"
+title = "Готовность отражает разрыв и восстановление соединения с брокером"
+layer = "integration"
+domain = "letters"
+
+[[scenario]]
+id = "RELEASE-002"
+title = "Служебные маршруты и схема доступны при повторном обращении без брокера"
+layer = "unit"
+domain = "architecture"
+
+[[scenario]]
+id = "LETTERS-FLOW-006"
+title = "После потери ответа и закрытия канала новый воркер получает тот же ключ письма"
+layer = "integration"
+domain = "letters"
+
+[[scenario]]
+id = "LETTERS-010"
+title = "Вытеснение учитывает только коды, увиденные текущим процессом"
+layer = "unit"
+domain = "letters"
+
+[[scenario]]
+id = "LETTERS-011"
+title = "Отмена не меняет начатое решение ACK или reject"
+layer = "unit"
+domain = "letters"
+
+[[scenario]]
+id = "LETTERS-FLOW-007"
+title = "После отмены брокер повторяет доставку на открытом канале с prefetch один"
+layer = "integration"
+domain = "letters"
+
+[[scenario]]
+id = "LETTERS-FLOW-008"
+title = "Запоздалый возврат старой доставки не прерывает восстановленные подписки"
+layer = "integration"
+domain = "letters"

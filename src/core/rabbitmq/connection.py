@@ -39,7 +39,8 @@ class RabbitmqConnection:
 
     @property
     def is_connected(self) -> bool:
-        return self._connection is not None and not self._connection.is_closed
+        connection = self._connection
+        return connection is not None and not connection.is_closed and connection.connected.is_set()
 
     async def close(self) -> None:
         if self._connection is not None:

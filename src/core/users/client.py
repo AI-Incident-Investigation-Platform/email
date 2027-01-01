@@ -27,7 +27,7 @@ class UsersEmailClient:
                 headers={"Authorization": f"Bearer {token}"},
             )
             response.raise_for_status()
-            return _Recipient.model_validate(response.json()).email
+            return _Recipient.model_validate_json(response.content).email
         except (DependencyUnavailableError, httpx.HTTPError, ValidationError) as exc:
             # Профиль может ещё ждать событие регистрации; 404 тоже повторяется с лимитом.
             raise RecipientUnavailableError from exc

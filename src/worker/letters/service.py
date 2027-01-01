@@ -47,8 +47,12 @@ class LettersService:
         """
         if letter.expires_at <= datetime.now(UTC):
             raise LetterExpiredError({"message_id": letter.message_id})
-        if self._latest.is_superseded(letter):
-            raise LetterSupersededError({"message_id": letter.message_id})
+
+        def check_current() -> None:
+            if self._latest.is_superseded(letter):
+                raise LetterSupersededError({"message_id": letter.message_id})
+
+        check_current()
         rendered = LetterRenderer.render(letter.template, letter.locale, letter.params)
         address = letter.to
         if not isinstance(address, str):
@@ -57,9 +61,8 @@ class LettersService:
                 raise LetterExpiredError({"message_id": letter.message_id})
         try:
             priority = self._priority(letter.template)
-            async with self._resend.delivery_slot(priority) as send:
-                if self._latest.is_superseded(letter):
-                    raise LetterSupersededError({"message_id": letter.message_id})
+            async with self._resend.delivery_slot(priority, before_send=check_current) as send:
+                check_current()
                 return await send(
                     OutgoingEmail(
                         to=address,

@@ -4,6 +4,7 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from functools import partial
 from http import HTTPStatus
 from itertools import count
 
@@ -56,7 +57,7 @@ class ResendService:
 
     @asynccontextmanager
     async def delivery_slot(
-        self, priority: int
+        self, priority: int, *, before_send: Callable[[], None] | None = None
     ) -> AsyncIterator[Callable[[OutgoingEmail], Awaitable[str]]]:
         """Даёт отправку под блокировкой: вызывающий повторно проверяет актуальность задачи."""
         ticket = (priority, next(self._sequence))
@@ -76,17 +77,19 @@ class ResendService:
                     heapq.heapify(self._waiting)
                     self._condition.notify_all()
         try:
-            yield self._send
+            yield partial(self._send, before_send=before_send)
         finally:
             async with self._condition:
                 self._sending = False
                 self._condition.notify_all()
 
-    async def _send(self, email: OutgoingEmail) -> str:
+    async def _send(self, email: OutgoingEmail, *, before_send: Callable[[], None] | None) -> str:
         await self._refresh_usage()
         await self._quota.wait_turn()
         if email.expires_at is not None and email.expires_at <= datetime.now(UTC):
             raise ResendExpiredError
+        if before_send is not None:
+            before_send()
         self._quota.reserve()
         try:
             response = await self._client.post_email(
@@ -111,9 +114,11 @@ class ResendService:
             if status >= HTTPStatus.INTERNAL_SERVER_ERROR:
                 raise ResendUnavailableError({"status": status})
             raise ResendRejectedError({"status": status, "name": body.get("name")})
+        if not response.is_success:
+            raise ResendUnavailableError({"status": status})
         self._quota.observe(response.headers)
         provider_id = body.get("id")
-        if not isinstance(provider_id, str):
+        if not isinstance(provider_id, str) or not provider_id.strip():
             raise ResendUnavailableError({"status": status, "reason": "no_id"})
         return provider_id
 
